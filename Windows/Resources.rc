@@ -1,8 +1,8 @@
 1 ICON "Switch.ico"
 1 24 "Switch.manifest"
 1 VERSIONINFO
- FILEVERSION 1,3,0,0
- PRODUCTVERSION 1,3,0,0
+ FILEVERSION 1,4,1,0
+ PRODUCTVERSION 1,4,1,0
  FILETYPE 1
 BEGIN
  BLOCK "StringFileInfo"
@@ -10,9 +10,9 @@ BEGIN
   BLOCK "040904B0"
   BEGIN
    VALUE "FileDescription", "Samsung Odyssey G95NC Input Switcher"
-   VALUE "FileVersion", "1.3.0.0"
+   VALUE "FileVersion", "1.4.1.0"
    VALUE "ProductName", "G95NC Input Switcher"
-   VALUE "ProductVersion", "1.3.0.0"
+   VALUE "ProductVersion", "1.4.1.0"
    VALUE "OriginalFilename", "G95NC.exe"
   END
  END

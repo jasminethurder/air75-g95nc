@@ -3,7 +3,8 @@
 #include <bcrypt.h>
 #include "VerifyKey.h"
 
-enum { CURRENT_BUILD = 10300 };
+#define VERSION L"1.4.1"
+enum { CURRENT_BUILD = 10401 };
 static LONG updating=0;
 static BOOL sha(BYTE *bytes,DWORD size,BYTE out[32]){
     BCRYPT_ALG_HANDLE alg=NULL;
@@ -34,7 +35,7 @@ static BOOL fetch_asset(const WCHAR *name,BYTE *buf,DWORD limit,DWORD *size){
     BOOL ok=FALSE;
     WCHAR path[192]=L"/jasminethurder/air75-g95nc/releases/latest/download/";
     wcscat(path,name);
-    HINTERNET http=WinHttpOpen(L"Air75-G95NC/1.3",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,NULL,NULL,0);
+    HINTERNET http=WinHttpOpen(L"Air75-G95NC/1.4",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,NULL,NULL,0);
     HINTERNET host=NULL,req=NULL;
     if(!http)return FALSE;
     WinHttpSetTimeouts(http,8000,10000,12000,20000);
@@ -105,7 +106,7 @@ static DWORD WINAPI update_worker(LPVOID arg) {
             free(data);
         }
     }
-    MessageBoxW(window,message,L"切换输入源 1.3.0",MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND);
+    MessageBoxW(window,message,L"切换输入源 " VERSION,MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND);
     InterlockedExchange(&updating,0);return 0;
 }
 static void start_update(HWND window) {

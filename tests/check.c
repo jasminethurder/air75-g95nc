@@ -3,8 +3,10 @@
 #include <assert.h>
 int main(int argc,char **argv) {
     (void)argv;
-    assert(g95_action(-1)==INVALID_PC && g95_action(4)==INVALID_PC);
-    assert(g95_direct(0)==INVALID_PC && g95_direct(4)==INVALID_PC);
+    assert(g95_switch(-1)==INVALID_PC && g95_switch(0)==INVALID_PC && g95_switch(4)==INVALID_PC);
+    // A pending switch makes a status read return before it touches the link.
+    g95_hurry(); assert(get_input((Link)0)==NO_REPLY);
+    assert(g95_switch(0)==INVALID_PC && !atomic_load(&urgent));
     assert(g95nc(0x4c2d,0x73d0) && g95nc(0x4c2d,0x7476));
     assert(!g95nc(0x4c2d,0x73d3) && !g95nc(0xabcd,0x73d0));
     assert(pc_for(1)==3 && pc_for(0x11)==0 && pc_for(-1)==0);
@@ -21,7 +23,7 @@ int main(int argc,char **argv) {
     for(int i=0;i<11;i++){ r[i]^=1; assert(parse_input(r)==NO_REPLY); r[i]^=1; }
     puts("Offline packet and identity checks passed");
     if(argc>1) {
-        int code=g95_action(0);
+        int code=g95_read();
         printf("G95NC read-only: 0x%02x, PC %d\n",code,pc_for(code));
         return code<0;
     }

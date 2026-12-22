@@ -5,9 +5,8 @@
 <key>CFBundleName</key><string>切换输入源</string>
 <key>CFBundleExecutable</key><string>G95NC</string>
 <key>CFBundleIconFile</key><string>Switch.icns</string>
-<key>CFBundleShortVersionString</key><string>1.3.0</string>
-<key>CFBundleVersion</key><string>10300</string>
-<key>NSLocalNetworkUsageDescription</key><string>与同一套程序的另外两台电脑确认 Air75 蓝牙切换，再切换显示器输入。不会传输键入内容。</string>
+<key>CFBundleShortVersionString</key><string>1.4.1</string>
+<key>CFBundleVersion</key><string>10401</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>

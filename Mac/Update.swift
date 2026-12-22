@@ -2,7 +2,8 @@ import AppKit
 import CryptoKit
 
 struct Release {
-    static let current: UInt32 = 10300
+    static let version = "1.4.1"
+    static let current: UInt32 = 10401
     static let base = "https://github.com/jasminethurder/air75-g95nc/releases/latest/download/"
     static let publicKey = "BDjBRgA5FCOiujVCnhXhRv+bGPhid6WNto+1hfW4S2kIOF62w02mFZgmj7DxhP/BZy4J2J/pEOrlIF3t+MnInM0="
     let number: UInt32

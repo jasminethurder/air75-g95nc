@@ -1,5 +1,6 @@
 #include "Display.h"
 #include <IOKit/IOKitLib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -127,11 +128,15 @@ static int find_link(Link *result) {
     IOObjectRelease(it);
     return status;
 }
+// Set when the user asks for a switch, so a status read in progress gives way.
+static atomic_bool urgent;
+void g95_hurry(void) { atomic_store(&urgent,true); }
 static int get_input(Link s) {
     uint8_t p[7], response[11];
     size_t n=packet_for(0,p);
     for(int i=0;i<3;i++) {
         if(i)usleep(90000);
+        if(atomic_load(&urgent)) return NO_REPLY;
         memset(response,0,sizeof response);
         if(exchange(s,p,n,response,i==0) && parse_input(response)>=0)
             return parse_input(response);
@@ -143,9 +148,10 @@ static int send_input(Link s,int pc) {
     size_t n=packet_for(pc,p);
     return n && exchange(s,p,n,NULL,false) ? SENT : WRITE_FAILED;
 }
-// A specific user command already names the destination. Retain the EDID and
-// ambiguity checks while avoiding a blocking GetVCP transaction on this path.
-int g95_direct(int pc) {
+// The command already names its destination: check that exactly one G95NC is
+// attached, then write. No status read, Bluetooth or network step in between.
+int g95_switch(int pc) {
+    atomic_store(&urgent,false);
     if(pc<1 || pc>3)return INVALID_PC;
     Link s=NULL;
     int status=find_link(&s);
@@ -154,38 +160,12 @@ int g95_direct(int pc) {
     release_link(s);
     return result;
 }
-static int run_source(int pc,int local) {
-    if(pc<0 || pc>3) return INVALID_PC;
+// Current VCP 0x60 value, or a negative status. Never writes.
+int g95_read(void) {
     Link s=NULL;
     int status=find_link(&s);
     if(status) return status;
     int current=get_input(s);
-    if(local>0 && local!=pc && pc_for(current)!=local) {
-        release_link(s);
-        return current;
-    }
-    if(pc!=0 && pc_for(current)!=pc) {
-        usleep(10000);
-        current=send_input(s,pc);
-    }
     release_link(s);
     return current;
-}
-
-// The two Macs use HDMI 2 and DP respectively. Read the physical link ID
-// without sending a source-select request.
-int g95_local(void) {
-    Link s=NULL; uint8_t edid[128]={0};
-    if(find_link(&s)) return 0;
-    int pc=0;
-    if(read_edid(s,edid) && identify(edid)==1)
-        pc=(edid[10]+256*edid[11]==0x7476) ? 2 : 1;
-    release_link(s);
-    return pc;
-}
-
-int g95_action(int pc){return run_source(pc,0);}
-int g95_follow(int pc,int local){
-    if(local<1 || local>3 || pc<1 || pc>3) return INVALID_PC;
-    return run_source(pc,local);
 }

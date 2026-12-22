@@ -1,18 +1,18 @@
 #define UNICODE
 #define _UNICODE
-#include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <physicalmonitorenumerationapi.h>
 #include <lowlevelmonitorconfigurationapi.h>
+#include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 #include "../inputs.h"
 
 static const wchar_t className[]=L"Local.G95NC.InputSelector.1";
 static const wchar_t title[]=L"切换输入源 · G95NC";
-static const wchar_t *labels[]={L"",L"电脑 1\tHDMI 2",L"电脑 2\tDisplayPort",L"电脑 3\tHDMI 3"};
-enum { TRAY=WM_APP+1, SHOW_MENU=WM_APP+2, AUTO_SELECT=WM_APP+3, REFRESH=10, QUIT=11, FOLLOW=12, UPDATE_APP=13, DIRECT_KEYS=14, VERIFY_MANUAL=15 };
-#include "Worker.h"
+static const wchar_t *ports[]={L"",L"HDMI 2",L"DisplayPort",L"HDMI 3"};
+enum { TRAY=WM_APP+1, SHOW_MENU=WM_APP+2, QUIT=11, UPDATE_APP=13, DIRECT_KEYS=14, VERIFY=15 };
 #include "Update.h"
 static NOTIFYICONDATAW tray;
 static UINT taskbarReady;
@@ -20,7 +20,6 @@ static BOOL menuBusy=FALSE;
 
 static BOOL directEnabled;
 static BOOL keyConflict;
-static WCHAR timing[100];
 static const WCHAR prefs[]=L"Software\\Air75-G95NC";
 static DWORD ticket;
 static int pendingCheck;
@@ -107,33 +106,27 @@ static int read_source(HANDLE monitor) {
 static void notice(HWND window,const WCHAR *s) {
     MessageBoxW(window,s,title,MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND);
 }
-static void select_pc(HWND window,int pc,BOOL automatic,BOOL direct) {
-    ULONGLONG started=GetTickCount64();
-    KillTimer(window,VERIFY_MANUAL);
+// The command already names its destination: check that exactly one G95NC is
+// attached, then write. No status read, Bluetooth or network step in between.
+static void select_pc(HWND window,int pc,BOOL hotkey) {
+    KillTimer(window,VERIFY);
     ticket++;
     int target=source_for(pc);
     if(target<0) return;
     const WCHAR *error=NULL;
     HANDLE h=find_display(&error);
-    if(!h){ if(!automatic) notice(window,error);return; }
-    int shown=automatic ? pc_for(read_source(h)) : 0;
-    if(shown==pc || (automatic && pc!=3 && shown!=3)){ DestroyPhysicalMonitor(h); return; }
-    if(automatic)Sleep(10);
+    if(!h){ notice(window,error);return; }
     BOOL accepted=SetVCPFeature(h,0x60,(DWORD)target);
     DestroyPhysicalMonitor(h);
-    if(accepted) {
-        const WCHAR *method=automatic?(pc==3?L"蓝牙接入":L"局域网"):(direct?L"快捷键":L"菜单");
-        swprintf(timing,100,L"上次发出指令 · %ls → 电脑 %d · %llu ms",method,pc,GetTickCount64()-started);
-    }
-    if(automatic) return;
     if(!accepted){
         notice(window,L"未能确认指令已发送。若画面没有变化，请检查 DDC/CI 和连接线。");
         return;
     }
-    if(!direct) {pendingCheck=pc;SetTimer(window,VERIFY_MANUAL,950,NULL);}
+    // The monitor needs a moment to change over. Shortcuts never raise a dialog afterwards.
+    if(!hotkey) { pendingCheck=pc; SetTimer(window,VERIFY,2500,NULL); }
 }
 static void verify_later(HWND window){
-    KillTimer(window,VERIFY_MANUAL);
+    KillTimer(window,VERIFY);
     DWORD expected=ticket;
     const WCHAR *error=NULL;
     HANDLE h=find_display(&error);
@@ -152,7 +145,7 @@ static void popup(HWND window) {
     if(h) DestroyPhysicalMonitor(h);
     int current=pc_for(source);
     HMENU menu=CreatePopupMenu();
-    AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"切换输入源   ·   Odyssey G95NC");
+    AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"切换输入源  ·  Odyssey G95NC");
     if(error || source<0)
         AppendMenuW(menu,MF_STRING|MF_GRAYED,0,error ? error : L"无法读取当前输入，仍可尝试切换");
     AppendMenuW(menu,MF_SEPARATOR,0,NULL);
@@ -160,17 +153,17 @@ static void popup(HWND window) {
         UINT flags=MF_STRING;
         if(!h) flags|=MF_GRAYED;
         if(current==i) flags|=MF_CHECKED|MF_GRAYED;
-        AppendMenuW(menu,flags,(UINT_PTR)i,labels[i]);
+        WCHAR label[64];
+        if(directEnabled) swprintf(label,64,L"电脑 %d  ·  %ls\tCtrl + Alt + %d",i,ports[i],i);
+        else swprintf(label,64,L"电脑 %d  ·  %ls",i,ports[i]);
+        AppendMenuW(menu,flags,(UINT_PTR)i,label);
     }
     AppendMenuW(menu,MF_SEPARATOR,0,NULL);
-    add_follow(menu);
     AppendMenuW(menu,MF_STRING|(directEnabled?MF_CHECKED:0),DIRECT_KEYS,
-        keyConflict?L"快捷键冲突，点击重试":L"只切画面\tCtrl + Alt + 1 / 2 / 3");
-    if(timing[0])AppendMenuW(menu,MF_STRING|MF_GRAYED,0,timing);
+        keyConflict?L"快捷键被占用，点击重试":L"启用快捷键（只切画面）");
     AppendMenuW(menu,MF_SEPARATOR,0,NULL);
-    AppendMenuW(menu,MF_STRING,REFRESH,L"刷新");
     BOOL working=InterlockedCompareExchange(&updating,0,0)!=0;
-    AppendMenuW(menu,MF_STRING|(working?MF_GRAYED:0),UPDATE_APP,working ? L"正在检查更新…" : L"一键更新\t1.3.0");
+    AppendMenuW(menu,MF_STRING|(working?MF_GRAYED:0),UPDATE_APP,working ? L"正在更新…" : L"一键更新\t" VERSION);
     AppendMenuW(menu,MF_STRING|(working?MF_GRAYED:0),QUIT,L"退出");
     POINT pos;
     GetCursorPos(&pos);
@@ -181,17 +174,11 @@ static void popup(HWND window) {
     PostMessageW(window,WM_NULL,0,0);
     if(action==QUIT) DestroyWindow(window);
     else if(action==UPDATE_APP) start_update(window);
-    else if(action==REFRESH) PostMessageW(window,SHOW_MENU,0,0);
     else if(action==DIRECT_KEYS) {
         set_keys(window,!directEnabled,TRUE);
         PostMessageW(window,SHOW_MENU,0,0);
     }
-    else if(action==FOLLOW) {
-        InterlockedExchange(&follow,!InterlockedCompareExchange(&follow,1,1));
-        SetEvent(keyboardChanged);SetEvent(queryNow);
-        PostMessageW(window,SHOW_MENU,0,0);
-    }
-    else if(h && action>=1 && action<=3) select_pc(window,(int)action,FALSE,FALSE);
+    else if(h && action>=1 && action<=3) select_pc(window,(int)action,FALSE);
     menuBusy=FALSE;
 }
 static LRESULT CALLBACK handle(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
@@ -203,22 +190,11 @@ static LRESULT CALLBACK handle(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
             if(directEnabled && wp>=1 && wp<=3 && HIWORD(lp)=='0'+wp &&
                (LOWORD(lp)&~MOD_NOREPEAT)==(MOD_CONTROL|MOD_ALT)){
                 if(menuBusy) EndMenu();
-                select_pc(window,(int)wp,FALSE,TRUE);
+                select_pc(window,(int)wp,TRUE);
             }
             return 0;
         case WM_TIMER:
-            if(wp==VERIFY_MANUAL)verify_later(window);
-            return 0;
-        case AUTO_SELECT:
-            if(wp>=1 && wp<=3 && InterlockedCompareExchange(&follow,1,1)) {
-                AcquireSRWLockShared(&resultLock);
-                int channel=lastAir.keyboard;
-                ReleaseSRWLockShared(&resultLock);
-                if(((int)wp==3 && channel>0) || (int)wp!=3) {
-                    if(menuBusy) EndMenu();
-                    select_pc(window,(int)wp,TRUE,FALSE);
-                }
-            }
+            if(wp==VERIFY)verify_later(window);
             return 0;
         case TRAY:
             if(lp==WM_LBUTTONUP || lp==WM_RBUTTONUP || lp==NIN_KEYSELECT) popup(window);
@@ -255,15 +231,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR args,int show) {
         notice(window,L"无法创建通知区域图标，请重试。");
         DestroyWindow(window);return 3;
     }
-    mainWindow=window;
     DWORD off=0,size=sizeof off;
     RegGetValueW(HKEY_CURRENT_USER,prefs,L"DisableKeys",RRF_RT_REG_DWORD,NULL,&off,&size);
     set_keys(window,!off,FALSE);
-    load_pair();
-    keyboardChanged=CreateEventW(NULL,FALSE,FALSE,NULL);
-    queryNow=CreateEventW(NULL,FALSE,FALSE,NULL);
-    HANDLE worker=CreateThread(NULL,0,keyboard_worker,NULL,0,NULL);
-    if(worker) CloseHandle(worker);
     PostMessageW(window,SHOW_MENU,0,0);
     MSG msg;
     while(GetMessageW(&msg,NULL,0,0)>0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
