@@ -1,0 +1,12 @@
+.DS_Store
+build/
+*.key
+*.pem
+*.p12
+*.der
+*.zip
+*.exe
+*.app/
+*.o
+LocalPair.h
+private/
