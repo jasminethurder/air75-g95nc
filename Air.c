@@ -56,7 +56,7 @@ static bool mac32(const uint8_t *data,int len,uint8_t *tag){
 #ifndef AIR_PORT
 #define AIR_PORT 49357
 #endif
-enum { PORT=AIR_PORT, ANNOUNCE=1, ASK=2, CONFIRM=3, RECEIPT=4, WINDOW=15000 };
+enum { PORT=AIR_PORT, ANNOUNCE=1, ASK=2, CONFIRM=3, RECEIPT=4, WINDOW=15000, LOCAL_HEAD_START=130 };
 typedef struct {
     uint8_t magic[4],kind,pc,session[16],nonce[16],tag[32];
 } Packet;
@@ -191,13 +191,12 @@ int air_delay(void) {
     uint64_t now=millis();
     if(!paired)return 30000;
     if(state.offered && within(now,state.joined)) {
-        if(!state.localTried && now-state.joined>=500)return 1;
+        if(fd!=BAD && !state.lastSend && now-state.joined<LOCAL_HEAD_START)
+            return LOCAL_HEAD_START-(int)(now-state.joined);
         if(fd!=BAD && !state.confirmed && now-state.joined<5500) {
             int ms=backoff(now-state.joined)-(int)(now-state.lastSend);
-            if(!state.localTried && ms>500-(int)(now-state.joined))ms=500-(int)(now-state.joined);
             return ms<1?1:ms;
         }
-        if(!state.localTried)return 500-(int)(now-state.joined);
     }
     if(fd==BAD)return 5000;
     if(within(now,state.peerSeen))return 1+WINDOW-(int)(now-state.peerSeen);
@@ -216,7 +215,7 @@ AirResult air_poll(int local,int sample){
     if(fd==BAD && now>=retryAfter){fd=open_net();retryAfter=now+5000;}
     int target=0;
     if(fd!=BAD){
-        if(state.offered && !state.confirmed && now-state.joined<5500 &&
+        if(state.offered && !state.confirmed && now-state.joined>=LOCAL_HEAD_START && now-state.joined<5500 &&
            (!state.lastSend || now-state.lastSend>=(uint64_t)backoff(now-state.joined))) {
             broadcast(fd,&state.claim);state.lastSend=now;
         }
@@ -233,10 +232,10 @@ AirResult air_poll(int local,int sample){
             if(t)target=t;
         }
     }
-    // A few monitors allow DDC through an inactive link. Try that route too
-    // if the display still reports another input after the handoff.
+    // Start on the arriving machine immediately. The independent network
+    // fallback checks the old port if the new cable is inactive or blocked.
     if(!target && state.stable && within(now,state.joined)
-       && !state.localTried && now-state.joined>=500) {
+       && !state.localTried) {
         state.localTried=true; target=state.local;
     }
     return (AirResult){keyboard,fd==BAD?0:(within(now,state.peerSeen)?2:1),state.local,target};

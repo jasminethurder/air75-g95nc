@@ -4,6 +4,7 @@
 int main(int argc,char **argv) {
     (void)argv;
     assert(g95_action(-1)==INVALID_PC && g95_action(4)==INVALID_PC);
+    assert(g95_direct(0)==INVALID_PC && g95_direct(4)==INVALID_PC);
     assert(g95nc(0x4c2d,0x73d0) && g95nc(0x4c2d,0x7476));
     assert(!g95nc(0x4c2d,0x73d3) && !g95nc(0xabcd,0x73d0));
     assert(pc_for(1)==3 && pc_for(0x11)==0 && pc_for(-1)==0);

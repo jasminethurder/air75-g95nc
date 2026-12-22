@@ -8,3 +8,5 @@ int g95_action(int pc);
 #include "../Air.h"
 int g95_follow(int pc,int local);
 int air_subscribe(void (*callback)(void));
+int g95_direct(int pc);
+int direct_keys(int enabled,void (*callback)(int));

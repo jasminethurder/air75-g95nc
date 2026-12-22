@@ -11,13 +11,33 @@
 static const wchar_t className[]=L"Local.G95NC.InputSelector.1";
 static const wchar_t title[]=L"切换输入源 · G95NC";
 static const wchar_t *labels[]={L"",L"电脑 1\tHDMI 2",L"电脑 2\tDisplayPort",L"电脑 3\tHDMI 3"};
-enum { TRAY=WM_APP+1, SHOW_MENU=WM_APP+2, AUTO_SELECT=WM_APP+3, REFRESH=10, QUIT=11, FOLLOW=12, UPDATE_APP=13 };
+enum { TRAY=WM_APP+1, SHOW_MENU=WM_APP+2, AUTO_SELECT=WM_APP+3, REFRESH=10, QUIT=11, FOLLOW=12, UPDATE_APP=13, DIRECT_KEYS=14, VERIFY_MANUAL=15 };
 #include "Worker.h"
 #include "Update.h"
 static NOTIFYICONDATAW tray;
 static UINT taskbarReady;
 static BOOL menuBusy=FALSE;
 
+static BOOL directEnabled;
+static BOOL keyConflict;
+static WCHAR timing[100];
+static const WCHAR prefs[]=L"Software\\Air75-G95NC";
+static DWORD ticket;
+static int pendingCheck;
+static void set_keys(HWND window,BOOL on,BOOL persist) {
+    for(int i=1;i<=3;i++) UnregisterHotKey(window,i);
+    keyConflict=FALSE;directEnabled=on;
+    for(int i=1;on && i<=3;i++){
+        if(!RegisterHotKey(window,i,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'0'+i)){
+            for(int j=1;j<i;j++)UnregisterHotKey(window,j);
+            keyConflict=TRUE;directEnabled=FALSE;break;
+        }
+    }
+    if(persist){
+        DWORD off=!on;
+        RegSetKeyValueW(HKEY_CURRENT_USER,prefs,L"DisableKeys",REG_DWORD,&off,sizeof off);
+    }
+}
 typedef struct { HMONITOR monitor; int found; BOOL ambiguous; BOOL split; } Search;
 static int device_type(const WCHAR *path) {
     // EDD_GET_DEVICE_INTERFACE_NAME and legacy PNP ID formats.
@@ -87,32 +107,41 @@ static int read_source(HANDLE monitor) {
 static void notice(HWND window,const WCHAR *s) {
     MessageBoxW(window,s,title,MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND);
 }
-static void select_pc(HWND window,int pc,BOOL automatic) {
+static void select_pc(HWND window,int pc,BOOL automatic,BOOL direct) {
+    ULONGLONG started=GetTickCount64();
+    KillTimer(window,VERIFY_MANUAL);
+    ticket++;
     int target=source_for(pc);
     if(target<0) return;
     const WCHAR *error=NULL;
     HANDLE h=find_display(&error);
     if(!h){ if(!automatic) notice(window,error);return; }
-    int shown=pc_for(read_source(h));
+    int shown=automatic ? pc_for(read_source(h)) : 0;
     if(shown==pc || (automatic && pc!=3 && shown!=3)){ DestroyPhysicalMonitor(h); return; }
-    Sleep(80);
+    if(automatic)Sleep(10);
     BOOL accepted=SetVCPFeature(h,0x60,(DWORD)target);
     DestroyPhysicalMonitor(h);
+    if(accepted) {
+        const WCHAR *method=automatic?(pc==3?L"蓝牙接入":L"局域网"):(direct?L"快捷键":L"菜单");
+        swprintf(timing,100,L"上次发出指令 · %ls → 电脑 %d · %llu ms",method,pc,GetTickCount64()-started);
+    }
     if(automatic) return;
     if(!accepted){
         notice(window,L"未能确认指令已发送。若画面没有变化，请检查 DDC/CI 和连接线。");
         return;
     }
-    // When the previous cable goes inactive the monitor can disappear from Windows.
-    // Only give feedback on a definite mismatch; never infer success from a lost link.
-    Sleep(850);
-    h=find_display(&error);
-    if(h) {
-        int after=read_source(h);
-        DestroyPhysicalMonitor(h);
-        if(after>=0 && pc_for(after)!=pc)
-            notice(window,L"已发送指令，但未确认切换。请检查目标电脑的信号和显示器固件。");
-    }
+    if(!direct) {pendingCheck=pc;SetTimer(window,VERIFY_MANUAL,950,NULL);}
+}
+static void verify_later(HWND window){
+    KillTimer(window,VERIFY_MANUAL);
+    DWORD expected=ticket;
+    const WCHAR *error=NULL;
+    HANDLE h=find_display(&error);
+    if(!h)return;
+    int after=read_source(h);
+    DestroyPhysicalMonitor(h);
+    if(expected==ticket && after>=0 && pc_for(after)!=pendingCheck)
+        notice(window,L"已发送指令，但未确认切换。请检查目标电脑的信号和显示器固件。");
 }
 static void popup(HWND window) {
     if(menuBusy) return;
@@ -135,10 +164,13 @@ static void popup(HWND window) {
     }
     AppendMenuW(menu,MF_SEPARATOR,0,NULL);
     add_follow(menu);
+    AppendMenuW(menu,MF_STRING|(directEnabled?MF_CHECKED:0),DIRECT_KEYS,
+        keyConflict?L"快捷键冲突，点击重试":L"只切画面\tCtrl + Alt + 1 / 2 / 3");
+    if(timing[0])AppendMenuW(menu,MF_STRING|MF_GRAYED,0,timing);
     AppendMenuW(menu,MF_SEPARATOR,0,NULL);
     AppendMenuW(menu,MF_STRING,REFRESH,L"刷新");
     BOOL working=InterlockedCompareExchange(&updating,0,0)!=0;
-    AppendMenuW(menu,MF_STRING|(working?MF_GRAYED:0),UPDATE_APP,working ? L"正在检查更新…" : L"一键更新\t1.2.0");
+    AppendMenuW(menu,MF_STRING|(working?MF_GRAYED:0),UPDATE_APP,working ? L"正在检查更新…" : L"一键更新\t1.3.0");
     AppendMenuW(menu,MF_STRING|(working?MF_GRAYED:0),QUIT,L"退出");
     POINT pos;
     GetCursorPos(&pos);
@@ -150,12 +182,16 @@ static void popup(HWND window) {
     if(action==QUIT) DestroyWindow(window);
     else if(action==UPDATE_APP) start_update(window);
     else if(action==REFRESH) PostMessageW(window,SHOW_MENU,0,0);
+    else if(action==DIRECT_KEYS) {
+        set_keys(window,!directEnabled,TRUE);
+        PostMessageW(window,SHOW_MENU,0,0);
+    }
     else if(action==FOLLOW) {
         InterlockedExchange(&follow,!InterlockedCompareExchange(&follow,1,1));
         SetEvent(keyboardChanged);SetEvent(queryNow);
         PostMessageW(window,SHOW_MENU,0,0);
     }
-    else if(h && action>=1 && action<=3) select_pc(window,(int)action,FALSE);
+    else if(h && action>=1 && action<=3) select_pc(window,(int)action,FALSE,FALSE);
     menuBusy=FALSE;
 }
 static LRESULT CALLBACK handle(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
@@ -163,6 +199,16 @@ static LRESULT CALLBACK handle(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
         Shell_NotifyIconW(NIM_ADD,&tray);return 0;
     }
     switch(msg){
+        case WM_HOTKEY:
+            if(directEnabled && wp>=1 && wp<=3 && HIWORD(lp)=='0'+wp &&
+               (LOWORD(lp)&~MOD_NOREPEAT)==(MOD_CONTROL|MOD_ALT)){
+                if(menuBusy) EndMenu();
+                select_pc(window,(int)wp,FALSE,TRUE);
+            }
+            return 0;
+        case WM_TIMER:
+            if(wp==VERIFY_MANUAL)verify_later(window);
+            return 0;
         case AUTO_SELECT:
             if(wp>=1 && wp<=3 && InterlockedCompareExchange(&follow,1,1)) {
                 AcquireSRWLockShared(&resultLock);
@@ -170,7 +216,7 @@ static LRESULT CALLBACK handle(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
                 ReleaseSRWLockShared(&resultLock);
                 if(((int)wp==3 && channel>0) || (int)wp!=3) {
                     if(menuBusy) EndMenu();
-                    select_pc(window,(int)wp,TRUE);
+                    select_pc(window,(int)wp,TRUE,FALSE);
                 }
             }
             return 0;
@@ -179,6 +225,7 @@ static LRESULT CALLBACK handle(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
             return 0;
         case SHOW_MENU: popup(window);return 0;
         case WM_DESTROY:
+            set_keys(window,FALSE,FALSE);
             Shell_NotifyIconW(NIM_DELETE,&tray);
             PostQuitMessage(0);return 0;
     }
@@ -209,6 +256,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR args,int show) {
         DestroyWindow(window);return 3;
     }
     mainWindow=window;
+    DWORD off=0,size=sizeof off;
+    RegGetValueW(HKEY_CURRENT_USER,prefs,L"DisableKeys",RRF_RT_REG_DWORD,NULL,&off,&size);
+    set_keys(window,!off,FALSE);
     load_pair();
     keyboardChanged=CreateEventW(NULL,FALSE,FALSE,NULL);
     queryNow=CreateEventW(NULL,FALSE,FALSE,NULL);

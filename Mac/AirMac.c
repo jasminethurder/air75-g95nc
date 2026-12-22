@@ -11,9 +11,9 @@ static bool property(io_registry_entry_t obj,CFStringRef name,char *text,int siz
     CFRelease(value);
     return ok;
 }
-int air_keyboard(void) {
+static int keyboard_for(const char *service) {
     io_iterator_t it=0;
-    if(IOServiceGetMatchingServices(kIOMainPortDefault,IOServiceMatching("IOHIDEventService"),&it)) return -1;
+    if(IOServiceGetMatchingServices(kIOMainPortDefault,IOServiceMatching(service),&it)) return -1;
     io_object_t item;
     int status=0;
     while((item=IOIteratorNext(it))) {
@@ -36,11 +36,16 @@ int air_keyboard(void) {
     return status;
 }
 
-// One pair of matching notifications, armed once for the lifetime of the app.
+int air_keyboard(void) {
+    // A Bluetooth user device can appear before the higher-level keyboard service.
+    int early=keyboard_for("IOHIDUserDevice");
+    return early>0?early:keyboard_for("IOHIDEventService");
+}
+// Watch the low-level BLE arrival as well as the higher-level service.
 // No input monitoring permission or access to individual keyboard events.
 #include <dispatch/dispatch.h>
 static IONotificationPortRef notePort;
-static io_iterator_t arrivals,removals;
+static io_iterator_t arrivals,removals,earlyArrivals,earlyRemovals;
 static void (*changed)(void);
 static void drain(void *initial,io_iterator_t list) {
     io_object_t item; bool seen=false;
@@ -59,6 +64,12 @@ int air_subscribe(void (*callback)(void)) {
     if(IOServiceAddMatchingNotification(notePort,kIOTerminatedNotification,
         IOServiceMatching("IOHIDEventService"),drain,NULL,&removals))goto fail;
     drain(&removals,removals);
+    if(!IOServiceAddMatchingNotification(notePort,kIOFirstMatchNotification,
+        IOServiceMatching("IOHIDUserDevice"),drain,NULL,&earlyArrivals))
+        drain(&earlyArrivals,earlyArrivals);
+    if(!IOServiceAddMatchingNotification(notePort,kIOTerminatedNotification,
+        IOServiceMatching("IOHIDUserDevice"),drain,NULL,&earlyRemovals))
+        drain(&earlyRemovals,earlyRemovals);
     return 1;
 fail:
     if(arrivals)IOObjectRelease(arrivals);

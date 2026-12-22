@@ -49,10 +49,10 @@ static void release_link(Link s) { CFRelease(s); }
 static bool read_edid(Link s,uint8_t *e) {
     return IOAVServiceReadI2C(s,0x50,0,e,128)==kIOReturnSuccess && valid_edid(e);
 }
-static bool exchange(Link s,uint8_t *p,size_t n,uint8_t *response) {
+static bool exchange(Link s,uint8_t *p,size_t n,uint8_t *response,bool fast) {
     if(IOAVServiceWriteI2C(s,0x37,p[0],p+1,(uint32_t)n-1)) return false;
     if(!response) return true;
-    usleep(90000);
+    usleep(fast?45000:90000);
     return !IOAVServiceReadI2C(s,0x37,0,response,11);
 }
 static Link open_link(io_service_t obj) {
@@ -89,7 +89,8 @@ static bool read_edid(Link s,uint8_t *e) {
     uint8_t zero=0;
     return transaction(s,0xa0,&zero,1,e,128) && valid_edid(e);
 }
-static bool exchange(Link s,uint8_t *p,size_t n,uint8_t *response) {
+static bool exchange(Link s,uint8_t *p,size_t n,uint8_t *response,bool fast) {
+    (void)fast;
     return transaction(s,0x6e,p,n,response,response?11:0);
 }
 static Link open_link(io_service_t obj) {
@@ -130,12 +131,28 @@ static int get_input(Link s) {
     uint8_t p[7], response[11];
     size_t n=packet_for(0,p);
     for(int i=0;i<3;i++) {
-        usleep(i?120000:50000);
+        if(i)usleep(90000);
         memset(response,0,sizeof response);
-        if(exchange(s,p,n,response) && parse_input(response)>=0)
+        if(exchange(s,p,n,response,i==0) && parse_input(response)>=0)
             return parse_input(response);
     }
     return NO_REPLY;
+}
+static int send_input(Link s,int pc) {
+    uint8_t p[7];
+    size_t n=packet_for(pc,p);
+    return n && exchange(s,p,n,NULL,false) ? SENT : WRITE_FAILED;
+}
+// A specific user command already names the destination. Retain the EDID and
+// ambiguity checks while avoiding a blocking GetVCP transaction on this path.
+int g95_direct(int pc) {
+    if(pc<1 || pc>3)return INVALID_PC;
+    Link s=NULL;
+    int status=find_link(&s);
+    if(status)return status;
+    int result=send_input(s,pc);
+    release_link(s);
+    return result;
 }
 static int run_source(int pc,int local) {
     if(pc<0 || pc>3) return INVALID_PC;
@@ -148,10 +165,8 @@ static int run_source(int pc,int local) {
         return current;
     }
     if(pc!=0 && pc_for(current)!=pc) {
-        uint8_t p[7];
-        size_t n=packet_for(pc,p);
-        usleep(70000);
-        current=n && exchange(s,p,n,NULL) ? SENT : WRITE_FAILED;
+        usleep(10000);
+        current=send_input(s,pc);
     }
     release_link(s);
     return current;

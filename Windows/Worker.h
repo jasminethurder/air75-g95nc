@@ -8,7 +8,15 @@ static LONG follow=1;
 static HWND mainWindow;
 static HANDLE keyboardChanged,queryNow;
 static LONG sampleValue=-1;
-int watch_start(HANDLE event);
+int watch_start(HANDLE event,void (*arrival)(int));
+// Deliver a known Air75 arrival without waiting for FindAllAsync to finish.
+static LONG sequence;
+static void fast_keyboard(int channel) {
+    if(channel<=0 || !InterlockedCompareExchange(&follow,1,1))return;
+    InterlockedIncrement(&sequence);
+    InterlockedExchange(&sampleValue,channel);
+    SetEvent(keyboardChanged);
+}
 
 static BOOL read_pair(const WCHAR *path) {
     HANDLE file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
@@ -36,16 +44,18 @@ static BOOL load_pair(void){
 static DWORD WINAPI query_worker(LPVOID unused) {
     (void)unused;
     if(FAILED(RoInitialize(RO_INIT_MULTITHREADED)))return 1;
-    BOOL watched=watch_start(queryNow);
+    BOOL watched=watch_start(queryNow,fast_keyboard);
     for(;;){
         if(InterlockedCompareExchange(&follow,1,1)) {
+            LONG before=InterlockedCompareExchange(&sequence,0,0);
             int value=air_keyboard();
+            if(before!=InterlockedCompareExchange(&sequence,0,0))continue;
             InterlockedExchange(&sampleValue,value);
             SetEvent(keyboardChanged);
         }
         DWORD ms=InterlockedCompareExchange(&follow,1,1)?
             (sampleValue<0 ? 1100 : watched ? 20000 : 1100):INFINITE;
-        if(WaitForSingleObject(queryNow,ms)==WAIT_OBJECT_0) Sleep(60);
+        if(WaitForSingleObject(queryNow,ms)==WAIT_OBJECT_0) Sleep(20);
     }
 }
 static DWORD WINAPI keyboard_worker(LPVOID unused) {

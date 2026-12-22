@@ -71,7 +71,7 @@ final class Follow {
             self.debounce?.cancel()
             let work = DispatchWorkItem { self.poll(air_keyboard()) }
             self.debounce = work
-            self.q.asyncAfter(deadline: .now() + .milliseconds(55), execute: work)
+            self.q.asyncAfter(deadline: .now() + .milliseconds(12), execute: work)
         }
     }
     func set(_ enabled: Bool, callback: @escaping (AirResult) -> Void) {

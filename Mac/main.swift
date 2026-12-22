@@ -28,7 +28,7 @@ final class Inputs: ObservableObject {
             updating=false
             updateLabel="一键更新"
             let alert=NSAlert()
-            alert.messageText="切换输入源 1.2.0"
+            alert.messageText="切换输入源 1.3.0"
             alert.informativeText=message
             NSApp.activate(ignoringOtherApps:true)
             alert.runModal()
@@ -37,7 +37,25 @@ final class Inputs: ObservableObject {
     @Published var paired = false
     @Published var follow = true
     @Published var airStatus = "正在检测蓝牙…"
-    private var pending: (Int, Int32)?
+    @Published var directEnabled = false
+    @Published var keyConflict = false
+    @Published var timing = ""
+    private var pending: (Int,Int32,UInt64)?
+    private var revision=0
+    func setKeys(_ enabled:Bool) {
+        let ok=direct_keys(enabled ? 1 : 0, { pc in
+            guard let app=NSApp.delegate as? AppDelegate else { return }
+            app.inputs.hotkey(Int(pc))
+        }) != 0
+        keyConflict = enabled && !ok
+        directEnabled = enabled && ok
+        UserDefaults.standard.set(!enabled,forKey:"directKeysDisabled")
+    }
+    func hotkey(_ pc:Int) {
+        guard directEnabled && (1...3).contains(pc) else {return}
+        pending=(pc,-1,DispatchTime.now().uptimeNanoseconds)
+        drainPending()
+    }
     func configure(_ enabled: Bool) {
         follow = enabled
         pending = nil
@@ -45,9 +63,9 @@ final class Inputs: ObservableObject {
         Follow.shared.set(enabled) { [weak self] state in self?.update(state) }
     }
     private func drainPending() {
-        guard follow, !busy, let (target,origin) = pending else {return}
+        guard !busy, let (target,origin,started) = pending else {return}
         pending=nil
-        select(target,automatic:origin)
+        if origin == -1 || follow {select(target,automatic:origin,started:started)}
     }
     private func update(_ state: AirResult) {
         guard follow else { return }
@@ -61,8 +79,8 @@ final class Inputs: ObservableObject {
         else if state.keyboard < 4 { status = "蓝牙 " + String(state.keyboard) + " 已连接" }
         else { status = "键盘已连接" }
         if airStatus != prefix + status { airStatus = prefix + status }
-        if state.target > 0 { pending = (Int(state.target), state.local) }
-        if let (target, origin)=pending, target==Int(origin), state.keyboard<=0 {pending=nil}
+        if state.target > 0 && pending?.1 != -1 { pending = (Int(state.target),state.local,DispatchTime.now().uptimeNanoseconds) }
+        if let (target, origin, _)=pending, target==Int(origin), state.keyboard<=0 {pending=nil}
         drainPending()
     }
     var current: Int { Int(pc_for(code ?? -1)) }
@@ -84,6 +102,7 @@ final class Inputs: ObservableObject {
     }
     func refresh() {
         guard !busy else { return }
+        revision += 1
         busy = true
         warning = false
         message = "正在读取当前输入…"
@@ -95,46 +114,37 @@ final class Inputs: ObservableObject {
             }
         }
     }
-    func select(_ pc: Int, automatic: Int32 = 0) {
+    func select(_ pc: Int, automatic: Int32 = 0, started: UInt64 = DispatchTime.now().uptimeNanoseconds) {
         guard !busy && (1...3).contains(pc) else { return }
         guard automatic != 0 || (enabled && current != pc) else { return }
-        busy = true
-        message = "正在请求切换到 " + ports[pc] + "…"
-        warning = false
+        revision += 1
+        let serial=revision
+        busy=true
+        message="正在切换到 " + ports[pc] + "…"
+        warning=false
+        let origin = automatic == -1 ? "快捷键" : automatic == 0 ? "菜单" :
+            Int(automatic)==pc ? "蓝牙接入" : "局域网"
         io.async {
-            let value = automatic == 0 ? g95_action(Int32(pc)) : g95_follow(Int32(pc), automatic)
-            if value != SENT {
-                DispatchQueue.main.async {
-                    self.busy = false
+            let value = automatic <= 0 ? g95_direct(Int32(pc)) : g95_follow(Int32(pc), automatic)
+            let elapsed=(DispatchTime.now().uptimeNanoseconds-started)/1_000_000
+            DispatchQueue.main.async {
+                self.busy=false
+                if value != SENT {
                     if value == WRITE_FAILED {
-                        self.warning = true
-                        self.message = "发送失败，请检查连接并刷新。"
-                    } else { self.describe(value) }
+                        self.warning=true
+                        self.message="发送失败，请检查连接并刷新。"
+                    } else {self.describe(value)}
+                    return
                 }
-                return
-            }
-            DispatchQueue.main.async {
-                self.code = nil
-                self.message = "指令已发送，正在确认…"
-            }
-            if automatic != 0 {
-                DispatchQueue.main.async {
-                    self.message = "已发送切换请求。"
-                    self.busy = false
-                }
-                return
-            }
-            Thread.sleep(forTimeInterval: 1.0)
-            let check = g95_action(0)
-            DispatchQueue.main.async {
-                self.busy = false
-                self.describe(check)
-                if check < 0 {
-                    self.message = "指令已发送，请查看显示器并按需刷新。"
-                    self.warning = false
-                } else if self.current != pc {
-                    self.warning = true
-                    self.message = "未确认切换，请检查信号和显示器固件。"
+                self.timing="上次发出指令 · " + origin + " → 电脑 " + String(pc) + " · " + String(elapsed) + " ms"
+                self.code=nil
+                self.message="已发送切换请求。"
+                // Keep post-write verification off the critical queue.
+                if automatic == 0 {
+                    DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(950)) {
+                        guard self.revision==serial && !self.busy else {return}
+                        self.refresh()
+                    }
                 }
             }
         }
@@ -185,6 +195,7 @@ struct SourceRow: View {
 }
 
 struct AirToggle: ToggleStyle {
+    var label="跟随 Air75 V3 蓝牙切换"
     func makeBody(configuration: Configuration) -> some View {
         Button(action: { configuration.isOn.toggle() }) {
             ZStack(alignment: configuration.isOn ? .trailing : .leading) {
@@ -195,7 +206,7 @@ struct AirToggle: ToggleStyle {
             .animation(.easeInOut(duration: 0.13), value: configuration.isOn)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("跟随 Air75 V3 蓝牙切换")
+        .accessibilityLabel(Text(label))
         .accessibilityValue(configuration.isOn ? "已开启" : "已关闭")
     }
 }
@@ -206,7 +217,7 @@ struct Panel: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("切换输入源").font(.system(size: 18, weight: .semibold))
-                    Text("Samsung Odyssey G95NC  ·  1.2.0").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text("Samsung Odyssey G95NC  ·  1.3.0").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if inputs.busy {
@@ -240,6 +251,23 @@ struct Panel: View {
                     }.buttonStyle(.plain).foregroundColor(.accentColor)
                 }
             }.padding(.horizontal, 8).padding(.top, 12)
+            HStack(spacing: 10) {
+                Image(systemName: "command").font(.system(size: 17)).foregroundColor(.secondary)
+                    .frame(width: 26)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("快捷键直切画面").font(.system(size: 13, weight: .medium))
+                    Text(inputs.keyConflict ? "快捷键被占用，请关闭冲突后重试" : "⌃ Control + ⌥ Option + 1 / 2 / 3")
+                        .font(.system(size: 11)).foregroundColor(.secondary)
+                }
+                Spacer(minLength: 2)
+                Toggle("快捷键直切画面",isOn:Binding(get:{ inputs.directEnabled },set:{ inputs.setKeys($0) }))
+                    .toggleStyle(AirToggle(label:"快捷键直切画面")).labelsHidden()
+            }.padding(.horizontal,8).padding(.top,12).help("仅切显示器，不切换键盘蓝牙。")
+            if !inputs.timing.isEmpty {
+                Text(inputs.timing).font(.system(size:11)).foregroundColor(.secondary)
+                    .frame(maxWidth:.infinity, alignment:.leading).padding(.top,11).padding(.horizontal,6)
+                    .help("从本机收到切换请求到发送完成，不含键盘重连和屏幕亮起的时间。")
+            }
             HStack(spacing: 7) {
                 Text(inputs.message).font(.system(size: 11.5))
                     .foregroundStyle(inputs.warning ? Color.orange : Color.secondary)
@@ -247,7 +275,7 @@ struct Panel: View {
                 Spacer(minLength: 1)
                 Button(inputs.updateLabel) { inputs.updateApp() }
                     .font(.system(size: 12)).buttonStyle(.plain).foregroundColor(.accentColor)
-                    .disabled(inputs.updating).help("从 GitHub 检查并安装新版，当前为 1.2.0")
+                    .disabled(inputs.updating).help("从 GitHub 检查并安装新版，当前为 1.3.0")
                 Button("退出") { NSApp.terminate(nil) }
                     .font(.system(size: 12)).buttonStyle(.plain).foregroundStyle(.secondary)
             }.frame(height: 34).padding(.top, 6).padding(.horizontal, 4)
@@ -263,6 +291,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var item: NSStatusItem!
     func applicationDidFinishLaunching(_ notification: Notification) {
         inputs.paired = Pairing.load()
+        inputs.setKeys(!UserDefaults.standard.bool(forKey:"directKeysDisabled"))
+        if inputs.keyConflict {
+            // A previous process may still own the hotkeys while an update relaunches.
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.5) {
+                if self.inputs.keyConflict { self.inputs.setKeys(true) }
+            }
+        }
         Follow.shared.subscribe()
         inputs.configure(inputs.paired)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -304,6 +339,7 @@ try MainActor.assumeIsolated {
 let model = Inputs()
 model.describe(0x12)
 model.paired=true
+model.directEnabled=true
 model.airStatus = "电脑 1 · 蓝牙 1 已连接"
 let snapshot = ImageRenderer(content: Panel(inputs: model).background(.background).environment(\.colorScheme, .light))
 snapshot.scale = 2
